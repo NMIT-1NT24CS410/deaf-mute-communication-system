@@ -25,8 +25,8 @@ LABEL description="Indian Sign Language Communication Assistant"
 
 WORKDIR /app
 
-# Install runtime libraries required by OpenCV,
-# MediaPipe, TensorFlow and text-to-speech.
+# Runtime libraries required by OpenCV, MediaPipe,
+# TensorFlow and text-to-speech.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
@@ -52,6 +52,8 @@ COPY static/ static/
 COPY model/ model/
 COPY isl_signs/ isl_signs/
 
+# Copy dataset from GitHub checkout into the image
+COPY dataset/ /app/dataset/
 
 # Python environment settings
 ENV PYTHONDONTWRITEBYTECODE=1
