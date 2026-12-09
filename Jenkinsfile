@@ -178,30 +178,31 @@ pipeline {
                 sh '''
                     set -eu
 
-                    NEW_IMAGE="$DOCKER_IMAGE:$DOCKER_TAG"
+                    echo "===== CHECKING DATASET ====="
 
-                    echo "===== CHECKING DATASET IN DOCKER IMAGE ====="
+                    if [ ! -d /opt/isl-data ]; then
+                        echo "ERROR: Dataset directory /opt/isl-data not found!"
+                        exit 1
+                    fi
 
-                    docker run --rm \
-                        --entrypoint sh \
-                        "$NEW_IMAGE" \
-                        -c 'test -d /app/dataset && echo "Dataset directory found." && du -sh /app/dataset && find /app/dataset -type f | wc -l'
+                    echo "Dataset directory found."
+                    du -sh /opt/isl-data
 
                     echo "===== DEPLOYING APPLICATION ====="
 
-                    # Save previous image for rollback
+                    NEW_IMAGE="$DOCKER_IMAGE:$DOCKER_TAG"
+
                     OLD_IMAGE=$(docker inspect \
                         --format='{{.Config.Image}}' \
                         "$APP_CONTAINER" 2>/dev/null || true)
 
-                    # Remove old container
                     docker rm -f "$APP_CONTAINER" 2>/dev/null || true
 
-                    # Start new container
                     if ! docker run -d \
                         --name "$APP_CONTAINER" \
                         --restart unless-stopped \
                         -p "$APP_PORT:5000" \
+                        -v /opt/isl-data:/app/dataset:ro \
                         "$NEW_IMAGE"; then
 
                         echo "New deployment failed."
@@ -213,6 +214,7 @@ pipeline {
                                 --name "$APP_CONTAINER" \
                                 --restart unless-stopped \
                                 -p "$APP_PORT:5000" \
+                                -v /opt/isl-data:/app/dataset:ro \
                                 "$OLD_IMAGE" || true
                         fi
 
@@ -243,7 +245,6 @@ pipeline {
                         sleep 5
                     done
 
-                    # Rollback if health check fails
                     if [ "$HEALTHY" != "true" ]; then
 
                         echo "Deployment health check failed."
@@ -259,6 +260,7 @@ pipeline {
                                 --name "$APP_CONTAINER" \
                                 --restart unless-stopped \
                                 -p "$APP_PORT:5000" \
+                                -v /opt/isl-data:/app/dataset:ro \
                                 "$OLD_IMAGE" || true
                         fi
 
@@ -269,12 +271,10 @@ pipeline {
 
                     docker ps --filter "name=$APP_CONTAINER"
 
-                    echo "===== DATASET VERIFICATION ====="
+                    echo "===== DATASET MOUNT VERIFICATION ====="
 
                     docker exec "$APP_CONTAINER" \
                         sh -c 'du -sh /app/dataset && find /app/dataset -type f | wc -l'
-
-                    echo "===== EC2 DEPLOYMENT COMPLETED ====="
                 '''
             }
         }
@@ -298,3 +298,4 @@ pipeline {
         }
     }
 }
+
