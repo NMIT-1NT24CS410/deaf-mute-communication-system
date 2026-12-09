@@ -173,112 +173,113 @@ pipeline {
         // 6. DEPLOY TO EC2
         // ==========================================
 
-        stage('Deploy to EC2') {
-            steps {
-                sh '''
-                    set -eu
+        
+stage('Deploy to EC2') {
+    steps {
+        sh '''
+            set -eu
 
-                    echo "===== CHECKING DATASET ====="
+            echo "===== CHECKING DATASET IN DOCKER IMAGE ====="
 
-                    if [ ! -d /opt/isl-data ]; then
-                        echo "ERROR: Dataset directory /opt/isl-data not found!"
-                        exit 1
-                    fi
+            NEW_IMAGE="$DOCKER_IMAGE:$DOCKER_TAG"
 
-                    echo "Dataset directory found."
-                    du -sh /opt/isl-data
+            # Verify that the image contains the dataset
+            docker run --rm \
+                --entrypoint sh \
+                "$NEW_IMAGE" \
+                -c 'test -d /app/dataset && echo "Dataset directory found inside image." && du -sh /app/dataset && find /app/dataset -type f | wc -l'
 
-                    echo "===== DEPLOYING APPLICATION ====="
+            echo "===== DEPLOYING APPLICATION ====="
 
-                    NEW_IMAGE="$DOCKER_IMAGE:$DOCKER_TAG"
+            # Save the previous image for rollback
+            OLD_IMAGE=$(docker inspect \
+                --format='{{.Config.Image}}' \
+                "$APP_CONTAINER" 2>/dev/null || true)
 
-                    OLD_IMAGE=$(docker inspect \
-                        --format='{{.Config.Image}}' \
-                        "$APP_CONTAINER" 2>/dev/null || true)
+            # Remove existing application container
+            docker rm -f "$APP_CONTAINER" 2>/dev/null || true
 
-                    docker rm -f "$APP_CONTAINER" 2>/dev/null || true
+            # Start the new application
+            if ! docker run -d \
+                --name "$APP_CONTAINER" \
+                --restart unless-stopped \
+                -p "$APP_PORT:5000" \
+                "$NEW_IMAGE"; then
 
-                    if ! docker run -d \
+                echo "New deployment failed."
+
+                if [ -n "$OLD_IMAGE" ]; then
+                    echo "Restoring previous image."
+
+                    docker run -d \
                         --name "$APP_CONTAINER" \
                         --restart unless-stopped \
                         -p "$APP_PORT:5000" \
-                        -v /opt/isl-data:/app/dataset:ro \
-                        "$NEW_IMAGE"; then
+                        "$OLD_IMAGE" || true
+                fi
 
-                        echo "New deployment failed."
+                exit 1
+            fi
 
-                        if [ -n "$OLD_IMAGE" ]; then
-                            echo "Restoring previous image."
+            echo "===== CHECKING APPLICATION HEALTH ====="
 
-                            docker run -d \
-                                --name "$APP_CONTAINER" \
-                                --restart unless-stopped \
-                                -p "$APP_PORT:5000" \
-                                -v /opt/isl-data:/app/dataset:ro \
-                                "$OLD_IMAGE" || true
-                        fi
+            HEALTHY=false
 
-                        exit 1
-                    fi
+            for i in $(seq 1 36); do
 
-                    echo "===== CHECKING APPLICATION HEALTH ====="
+                STATUS=$(docker inspect \
+                    --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
+                    "$APP_CONTAINER" 2>/dev/null || echo "missing")
 
-                    HEALTHY=false
+                echo "Health check $i/36: $STATUS"
 
-                    for i in $(seq 1 36); do
+                if [ "$STATUS" = "healthy" ]; then
+                    HEALTHY=true
+                    break
+                fi
 
-                        STATUS=$(docker inspect \
-                            --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
-                            "$APP_CONTAINER" 2>/dev/null || echo "missing")
+                if [ "$STATUS" = "exited" ] || [ "$STATUS" = "missing" ]; then
+                    break
+                fi
 
-                        echo "Health check $i/36: $STATUS"
+                sleep 5
+            done
 
-                        if [ "$STATUS" = "healthy" ]; then
-                            HEALTHY=true
-                            break
-                        fi
+            if [ "$HEALTHY" != "true" ]; then
 
-                        if [ "$STATUS" = "exited" ] || [ "$STATUS" = "missing" ]; then
-                            break
-                        fi
+                echo "Deployment health check failed."
 
-                        sleep 5
-                    done
+                docker logs "$APP_CONTAINER" 2>/dev/null || true
 
-                    if [ "$HEALTHY" != "true" ]; then
+                docker rm -f "$APP_CONTAINER" 2>/dev/null || true
 
-                        echo "Deployment health check failed."
+                if [ -n "$OLD_IMAGE" ]; then
+                    echo "Rolling back to previous image."
 
-                        docker logs "$APP_CONTAINER" 2>/dev/null || true
+                    docker run -d \
+                        --name "$APP_CONTAINER" \
+                        --restart unless-stopped \
+                        -p "$APP_PORT:5000" \
+                        "$OLD_IMAGE" || true
+                fi
 
-                        docker rm -f "$APP_CONTAINER" 2>/dev/null || true
+                exit 1
+            fi
 
-                        if [ -n "$OLD_IMAGE" ]; then
-                            echo "Rolling back to previous image."
+            echo "===== DEPLOYMENT SUCCESSFUL ====="
 
-                            docker run -d \
-                                --name "$APP_CONTAINER" \
-                                --restart unless-stopped \
-                                -p "$APP_PORT:5000" \
-                                -v /opt/isl-data:/app/dataset:ro \
-                                "$OLD_IMAGE" || true
-                        fi
+            docker ps --filter "name=$APP_CONTAINER"
 
-                        exit 1
-                    fi
+            echo "===== DATASET VERIFICATION ====="
 
-                    echo "===== DEPLOYMENT SUCCESSFUL ====="
+            docker exec "$APP_CONTAINER" \
+                sh -c 'du -sh /app/dataset && find /app/dataset -type f | wc -l'
 
-                    docker ps --filter "name=$APP_CONTAINER"
-
-                    echo "===== DATASET MOUNT VERIFICATION ====="
-
-                    docker exec "$APP_CONTAINER" \
-                        sh -c 'du -sh /app/dataset && find /app/dataset -type f | wc -l'
-                '''
-            }
-        }
+            echo "===== EC2 DEPLOYMENT COMPLETED ====="
+        '''
     }
+}
+
 
     // ==========================================
     // POST BUILD ACTIONS
